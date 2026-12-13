@@ -1,0 +1,348 @@
+\documentclass[conference,10pt]{IEEEtran}
+\usepackage[T1]{fontenc}
+\usepackage{newtxtext,newtxmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{amsmath}
+\usepackage{array}
+\usepackage{cite}
+\usepackage{url}
+\usepackage{xspace}
+\usepackage{etoolbox}
+\usepackage{balance}
+\usepackage{microtype}
+\usepackage[hidelinks]{hyperref}
+\newcommand{\dataset}{Amazon Employee Access Challenge\xspace}
+\newcommand{\aperr}{\mathrm{FA}}
+\newcommand{\denerr}{\mathrm{FD}}
+% Public repository URL supplied by the project author.
+\newcommand{\ProjectRepositoryURL}{https://github.com/sn207-Sifat/Employee-Access-Decision-Prediction-Using-ML-}
+
+\begin{document}
+\title{Employee Access Decision Prediction Using Machine Learning}
+\author{\IEEEauthorblockN{Sifat Nawrin Nova}\\
+\IEEEauthorblockA{Department of Computer and Information Sciences\\Fordham University, New York, NY, USA}}
+\maketitle
+\ifdefempty{\ProjectRepositoryURL}{}{
+\begin{center}
+\vspace{-1.0em}
+\footnotesize\textbf{Project repository:}\\[-1pt]
+\href{\ProjectRepositoryURL}{\texttt{https://github.com/sn207-Sifat/}}\\[-2pt]
+\href{\ProjectRepositoryURL}{\texttt{Employee-Access-Decision-Prediction-Using-ML-}}
+\end{center}
+}
+
+\begin{abstract}
+Access-decision prediction can support administrators who process large volumes of employee requests. However, historical approval records are imbalanced, and high overall accuracy can conceal poor detection of denied requests. I evaluate supervised classifiers using 32,769 labeled requests from the Amazon Employee Access Challenge, of which 5.79\% are denials. The experiments compare logistic regression, random forests, XGBoost, and CatBoost; examine categorical frequency features, class weighting, and decision-threshold tuning; and test uncertainty-based referral and generalization to unseen identities. In the initial holdout test, CatBoost with frequency features achieves 95.27\% accuracy and 0.7058 macro F1, but only 0.3166 denial recall. Class weighting raises denial recall to 0.6464 while increasing false denials. In a separate three-fold study, validation-selected tuning yields 0.7410 macro F1, and denial recall falls to 0.0260 when managers are held out. Deferring approximately 20\% of uncertain requests reduces incorrect automatic approval recommendations from 799 to 366, although reviewer outcomes are not observed. The results identify the limits of accuracy-driven evaluation and show why error tradeoffs and unfamiliar identities require explicit testing.
+\end{abstract}
+\begin{IEEEkeywords}
+access decision prediction, imbalanced classification, categorical features, CatBoost, generalization, selective review
+\end{IEEEkeywords}
+
+\section{Introduction}
+Organizations manage access to information systems through requests associated with employee roles, managers, and resources. A prediction model trained on historical decisions can help prioritize these requests. Yet a model that reproduces past decisions does not determine whether a request satisfies an organization's current access-control policy. I treat prediction as an administrative decision-support task, not as a replacement for authorization enforcement.
+
+The main challenge is the uneven distribution of historical decisions. In the public \dataset dataset, 30,872 requests were approved and 1,897 were denied. A classifier that always approves therefore achieves 94.21\% accuracy while detecting no denials. This baseline shows why accuracy alone provides insufficient evidence of effectiveness. A useful evaluation must distinguish the ability to identify denied requests from the tendency to deny otherwise approved requests.
+
+Categorical attributes introduce a second challenge. Resource and manager identifiers can have thousands of distinct values, and many resource identities occur only a few times. One-hot encoding, category-frequency features, and categorical boosting provide different representations of this information. Moreover, an evaluation based solely on random data partitions may overestimate usefulness for employees or resources absent from the training set. This motivates separate analyses of model choice and generalization.
+
+I implement and compare logistic regression, random forests, XGBoost, and CatBoost. I then evaluate class weighting, validation-based threshold selection, referral of uncertain predictions, and group-disjoint performance. The evaluation addresses three questions: (i) which model best balances approval and denial performance; (ii) how do weighting and threshold selection change the two types of classification error; and (iii) how do performance and automatic-decision coverage change for uncertain or unfamiliar requests?
+
+The contribution is a controlled comparison of model families, minority-class error tradeoffs, review workload, and generalization behavior on one real dataset. No new classifier or deployment-level security guarantee is claimed. Sections~II and III describe prior methods and data; Sections~IV and V detail the evaluation and results; Section~VI discusses limitations; and Section~VII concludes.
+
+\section{Background and Related Work}
+Learning from imbalanced data requires evaluation beyond overall error rate. He and Garcia~\cite{he2009} describe how skewed class distributions complicate learning and measurement. In an authorization-prediction dataset, the minority label is not necessarily noise: the small set of denied requests can be precisely the class of interest. I therefore report class-specific precision, recall, and F1 alongside macro F1 and accuracy.
+
+Tree ensembles offer useful inductive biases for structured categorical data. Random forests aggregate randomized decision trees~\cite{breiman2001}. XGBoost uses optimized gradient-boosted trees~\cite{chen2016}. CatBoost introduces ordered boosting and categorical-feature processing designed to limit prediction shift from target-statistic leakage~\cite{prokhorenkova2018}. These properties make CatBoost a reasonable candidate when identifiers and organizational roles dominate the inputs. They do not establish that CatBoost must outperform simpler methods, so the comparison includes linear and tree-based baselines.
+
+Uncertainty-aware referral separates an automatic prediction from the decision to act on it. Selective prediction studies performance when a system abstains on some instances~\cite{geifman2017}. Here, referral is evaluated conservatively: a deferred request is not counted as a correct prediction, and no human-review outcomes were measured. For interpretability, I use SHAP, which attributes an individual model output to input features~\cite{lundberg2017}. Feature attribution explains model behavior but does not establish that a feature caused the historical authorization decision.
+
+\section{Data and Problem Formulation}
+\subsection{Dataset and label semantics}
+I use the public \dataset training data~\cite{amazon2013}, comprising 32,769 records. Each record contains a binary \texttt{ACTION} label and nine categorical fields related to the requested resource and the employee's organizational role. The label is 1 for approved and 0 for denied. The notebook reports no missing values or duplicate feature rows. There are 7,518 unique resource identifiers and 4,243 unique manager identifiers. These are anonymized categorical IDs rather than ordered measurements.
+
+The initial training partition reveals a one-to-one mapping between \texttt{ROLE\_TITLE} and \texttt{ROLE\_CODE}; I remove the latter before fitting the compared models. Eight raw categorical attributes remain. This deletion avoids a redundant column without supplying information from the test labels.
+
+\subsection{Evaluation objectives}
+Let $y=0$ denote a recorded denial and $\hat y=0$ a predicted denial. \emph{Denial precision} measures the proportion of predicted denials that match historical denials, while \emph{denial recall} measures the fraction of historical denials detected. Their harmonic mean is
+\begin{equation}
+F1_{\mathrm{deny}}=\frac{2P_{\mathrm{deny}}R_{\mathrm{deny}}}{P_{\mathrm{deny}}+R_{\mathrm{deny}}}.
+\label{eq:f1}
+\end{equation}
+Macro F1 averages the F1 scores of the approval and denial classes, assigning them equal weight. ROC-AUC measures discrimination across score thresholds. An \emph{incorrect approval} occurs when the recorded action is denial but the model predicts approval. An \emph{incorrect denial} is the reverse. These are discrepancies with historical labels; they are not verified policy breaches.
+
+\subsection{Categorical representation and cardinality}
+The attributes identify entities rather than ordered quantities. For example, manager identifiers are not measures of managerial seniority, and a numerical difference between two resource identifiers has no semantic distance. Consequently, a linear model requires an explicit categorical encoding, whereas CatBoost can receive categorical strings. The raw-ID random forest is retained as a diagnostic comparison, not because treating IDs as ordered numbers is theoretically justified.
+
+Table~\ref{tab:cardinality} summarizes the distinct values recorded in the source data. In the initial training partition, 3,280 of 5,920 observed resource categories occur exactly once. Such sparsity motivates frequency and relational-count features, which represent how much empirical support the training data contains for a category or pair. A count is a descriptive statistic rather than evidence that the corresponding request is authorized. A count of zero on test data indicates absence from the fitting partition, not an invalid request.
+
+\begin{table}[t]
+\caption{Cardinality of selected categorical fields in the 32,769-request dataset. Counts are computed before model training.}
+\label{tab:cardinality}
+\centering\footnotesize
+\begin{tabular}{lr@{\hspace{12pt}}lr}
+\toprule
+Field & Unique & Field & Unique\\
+\midrule
+Resource & 7,518 & Manager & 4,243\\
+Role description & 2,358 & Department & 449\\
+Role title & 343 & Role family & 67\\
+Role rollup 1 & 128 & Role rollup 2 & 177\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\section{Experimental Methodology}
+\subsection{Two evaluation protocols}
+Figure~\ref{fig:protocol} separates the experiments that follow. The initial holdout assesses a fixed set of competing classifiers, using validation to choose one model and a common untouched test set for reporting. The later study evaluates feature ablations and validation-selected settings over three outer folds. The two studies answer related but different questions: the first identifies a useful modeling family, while the second tests whether changes to its representation and decision policy generalize beyond the tuning partition. Because their training proportions and selection procedures differ, changes in F1 between the two tables are not interpreted as controlled before/after effects.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/protocol.pdf}
+\caption{The two experimental protocols used in the notebook. Training and validation subsets are disjoint from the corresponding test partition. Results are reported separately.}
+\label{fig:protocol}
+\end{figure}
+
+
+\subsection{Holdout classification study}
+The initial experiment uses a stratified 64/16/20 partition: 20,972 training requests, 5,243 validation requests, and 6,554 test requests. The test set contains 379 denials. The validation set selects the model with the highest macro F1; test labels are not used for that selection. Training-only categorical frequencies are mapped to validation and test requests, with unseen categories assigned a zero count.
+
+I compare a majority-class baseline, logistic regression with one-hot encoding, random forests using numeric IDs or one-hot features, XGBoost, and CatBoost. Category IDs are converted to strings for CatBoost and the encoded classifiers. CatBoost uses 450 boosting iterations, depth 6, and learning rate 0.08 in the holdout study. A weighted variant increases the training loss contribution of the denial class in proportion to the observed approval-to-denial ratio. Model configurations and random seeds follow the executed notebook. The role identifiers and count features are fixed using training data only.
+
+\subsection{Choice of baselines}
+The baseline set is chosen to test modeling assumptions rather than merely increase the number of reported algorithms. The majority predictor quantifies what overall accuracy can achieve without learning from the request attributes. Logistic regression provides a linear reference on one-hot encoded categories; it cannot directly express arbitrary interactions among identifiers unless such interactions are represented in the features. Random forests introduce nonlinear partitioning and permit a comparison between numeric-ID and one-hot representations. XGBoost provides a second gradient-boosted tree implementation, trained on encoded features. CatBoost is the focal approach because its categorical handling is suited to high-cardinality identifier fields.
+
+The algorithms are not given identical hyperparameter-search budgets in the first study. Consequently, the holdout results establish relative performance \emph{of the tested configurations}, not a definitive ranking of the underlying algorithm families under optimal tuning. This limits the ranking to the evaluated configurations.
+
+
+\subsection{Cross-validation and optimization study}
+I conduct a separate three-fold stratified study. For each outer fold, the remaining two-thirds form a development set, of which 20\% is reserved for inner validation. Thus, each outer test fold is disjoint from its corresponding training and validation data. Aggregated outer-test counts cover 32,769 requests across the three folds, whereas the initial holdout contains only 6,554 test requests. The two test populations are reported separately.
+
+The ablation compares three feature sets: raw categories; raw categories plus single-category frequencies; and the same features plus counts for resource--department, resource--role-title, resource--manager, and resource--role-family pairs. Count features are computed from the current training fold; a training example's own occurrence is subtracted from its count. The CatBoost search uses depths 6 and 8, denial-class weights 1, 2, and 4, and approval thresholds from 0 to 1. Candidate configurations are selected by validation macro F1, with incorrect approvals as a tie-breaker.
+
+I also evaluate a validation-selected alternative that minimizes incorrect approvals subject to an incorrect-denial rate of at most 5\% \emph{on validation}. This configuration is termed the error-constrained model; the constraint is not guaranteed on new observations. Both tuning procedures evaluate their selected models on the outer test folds. All reported mean metrics come from the executed three-fold outputs; the error totals aggregate mutually exclusive outer test folds.
+
+\subsection{Leakage controls and reproducibility}
+Feature generation respects each experiment's data partitions. In the holdout protocol, each frequency dictionary is fitted from training requests and then applied without modification to validation and test requests. In the three-fold study, frequency and pair-count maps are recomputed for each outer fold from its training portion. When generating count features for a training row, the notebook subtracts that row's own occurrence; it does not use the row's target label to generate these frequencies. Identity-based train/test separation is checked for each group-disjoint evaluation.
+
+The notebook fixes random seed 42 for the initial holdout and a three-fold splitter seed of 2027 for the advanced study. The evaluated hyperparameters, folds, thresholds, and saved outputs are recorded in code. Model selection always uses inner validation labels; each candidate's final metrics use the corresponding outer test partition. Because these are three folds of one dataset, the results provide within-dataset replication rather than independent evidence from additional organizations. A future external study would be needed to establish transfer to a separate access-control environment.
+
+
+\subsection{Selective referral and unfamiliar-input tests}
+For the error-constrained models, I refer requests whose approval probabilities lie closest to the selected decision threshold. A validation-set margin determines the referral band for each nominal review budget of 0, 5, 10, or 20\%. The evaluation records the realized referral fraction in the outer test folds and errors among the remaining automatic recommendations. Referral is not assumed to correct an error.
+
+The generalization study uses three group-disjoint test settings using \texttt{StratifiedGroupKFold}: unseen resources, unseen managers, and unseen role-title/resource combinations. A fourth analysis restricts unfamiliar pairs to requests whose component role and resource IDs were both observed during training. All generalization tests use the relational feature representation with the fixed, unweighted CatBoost configuration and approval threshold 0.5. They are not directly comparable to the separately tuned classifiers as if all settings used the same hyperparameters.
+
+\subsection{Threshold semantics and referral measurement}
+The fitted classifier returns an approval probability $p_1(x)$. For a selected approval threshold $\tau$, it predicts approval if $p_1(x)\geq\tau$ and denial otherwise. Increasing $\tau$ therefore makes approval less likely. This can reduce incorrect approvals, but usually increases incorrect denials. Unlike a model weight, the threshold changes the predicted label without retraining the estimator.
+
+For selective referral, I measure the distance $|p_1(x)-\tau|$ between the score and decision boundary. Requests within a validation-derived distance are deferred. The achieved test referral percentage need not equal the requested budget because test score distributions may differ from validation. I report the number deferred and measure automatic accuracy only on nondeferred requests. This avoids the invalid assumption that a request referred to an administrator has already been resolved correctly.
+
+
+\section{Experimental Results}
+\subsection{Model selection and denial detection}
+Table~\ref{tab:holdout} summarizes the initial holdout. The majority baseline attains 94.22\% accuracy but no denial precision, recall, or F1. CatBoost with frequency features is selected on validation and yields 95.27\% test accuracy, 0.7058 macro F1, and 0.4364 denial F1. Its denial recall is only 0.3166: it identifies 120 of the 379 denials. The result supports CatBoost as the strongest macro-F1 model among the tested holdout configurations, but does not support a claim of reliable denial capture.
+
+\begin{table}[t]
+\caption{Initial holdout results on 6,554 requests (379 denials). All F1 values are fractions; higher is better.}
+\label{tab:holdout}
+\centering\footnotesize
+\setlength{\tabcolsep}{3.7pt}
+\begin{tabular}{lrrrr}
+\toprule
+Model & Acc. & Macro F1 & Denial R & Denial F1\\
+\midrule
+Always approve & .9422 & .4851 & .0000 & .0000\\
+Logistic regression & .9457 & .5904 & .1240 & .2089\\
+XGBoost & .9446 & .5462 & .0660 & .1211\\
+Random forest + freq. & .9496 & .6824 & .2797 & .3911\\
+CatBoost & .9513 & .7009 & .3140 & .4273\\
+CatBoost + freq. & \textbf{.9527} & \textbf{.7058} & .3166 & .4364\\
+CatBoost + freq. + weights & .9089 & .7006 & \textbf{.6464} & \textbf{.4508}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/holdout_comparison.pdf}
+\caption{Macro and denial F1 for representative holdout classifiers. Accuracy is reported separately in Table~\ref{tab:holdout}. All values are computed from the notebook's test outputs.}
+\label{fig:holdout}
+\end{figure}
+
+Class weighting changes the type of error more than overall accuracy. As shown in Table~\ref{tab:cm}, the unweighted CatBoost with frequency features makes 259 incorrect approvals and 51 incorrect denials. The weighted model reduces incorrect approvals to 134 and increases detected denials to 245, but incorrect denials rise to 463. Denial recall increases from 31.66\% to 64.64\%, while denial precision falls from 70.18\% to 34.60\%. The gain in denial F1, from 0.4364 to 0.4508, is modest. Weighting therefore cannot be described simply as an improvement in every metric.
+
+\begin{table}[t]
+\caption{Class-weighting tradeoff on the same 6,554-request holdout. ``Incorrect approval'' means a historically denied request predicted approved.}
+\label{tab:cm}
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrr}
+\toprule
+Outcome & Unweighted & Weighted\\
+\midrule
+Correct denials & 120 & 245\\
+Incorrect approvals & 259 & 134\\
+Incorrect denials & 51 & 463\\
+Correct approvals & 6,124 & 5,712\\
+\midrule
+Denial precision & .7018 & .3460\\
+Denial recall & .3166 & .6464\\
+Denial F1 & .4364 & .4508\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/weighting_tradeoff.pdf}
+\caption{Precision, recall, and macro-F1 tradeoff after assigning larger training weights to denials. The comparison uses a common held-out test set.}
+\label{fig:weighting}
+\end{figure}
+
+Compared with the majority baseline, CatBoost with frequency features improves overall accuracy by about one percentage point, but increases denial recall from zero to 31.66\%. Class weighting raises recall to 64.64\%, at the cost of a substantial reduction in precision. The confusion counts in Table~\ref{tab:cm} show this tradeoff directly.
+
+
+\subsection{Feature ablation and threshold selection}
+The three-fold ablation yields macro F1 of 0.7159 for raw categories, 0.7148 for single-category frequencies, and 0.7148 for relational counts. The added frequency features do not produce a consistent improvement under this protocol. Their usefulness is therefore conditional on the model and evaluation setting rather than an established independent gain.
+
+Validation-based hyperparameter and threshold selection increases mean macro F1 from 0.7148 for the fixed relational model to 0.7410 for the optimized model. Its denial F1 rises from 0.4545 to 0.5095. However, selecting a higher approval threshold to prioritize fewer incorrect approvals changes the error distribution: Table~\ref{tab:tune} shows 1,008 incorrect approvals and 704 incorrect denials for the macro-F1-tuned model, compared with 799 and 1,396 for the error-constrained configuration. These totals are summed across three nonoverlapping outer test folds. The error-constrained configuration attains 0.7321 macro F1, lower than the macro-F1-tuned model. The differences are evaluations of two operating points, not a claim that one policy is preferable for every organization.
+
+\begin{table}[t]
+\caption{Three-fold evaluation of feature ablation and validation-selected decision policies. Counts sum outer-fold predictions across 32,769 requests.}
+\label{tab:tune}
+\centering\footnotesize
+\setlength{\tabcolsep}{3.9pt}
+\begin{tabular}{lrrr}
+\toprule
+Configuration & Macro F1 & Wrong appr. & Wrong deny\\
+\midrule
+Raw categories & .7159 & 1,233 & 345\\
+Single frequencies & .7148 & 1,238 & 341\\
+Relational counts & .7148 & 1,245 & 319\\
+Macro-F1 tuned & \textbf{.7410} & 1,008 & 704\\
+Error constrained & .7321 & \textbf{799} & 1,396\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/optimization_errors.pdf}
+\caption{Incorrect-approval and incorrect-denial counts for the fixed relational model and two validation-selected policies. Each count aggregates the three outer test folds.}
+\label{fig:optimization}
+\end{figure}
+
+The error-constrained policy trades away 0.0089 macro F1 compared with the macro-F1-tuned model, while reducing incorrect approvals by 209 and increasing incorrect denials by 692 over the aggregate outer tests. The selected thresholds vary by fold: the macro-F1 policy uses 0.75, 0.70, and 0.55; the error-constrained policy uses 0.75, 0.85, and 0.85. This variability is expected because model probabilities and the distribution of denied requests differ between fitting partitions. It also indicates that one fixed threshold may not be stable across future settings.
+
+
+\subsection{Referring uncertain requests}
+Figure~\ref{fig:review} shows the residual error count when the error-constrained model defers requests near its selected threshold. At realized review fractions of 5.08\%, 10.25\%, and 20.28\%, incorrect automatic approvals decrease from 799 to 639, 526, and 366, respectively. At 20.28\% review, incorrect automatic denials also decrease from 1,396 to 736. Accuracy \emph{among nondeferred requests} rises from 93.30\% to 95.78\% (Table~\ref{tab:review}). This observation reflects reduced automatic coverage; the experiment does not measure whether an administrator makes the correct final decision on deferred requests.
+
+\begin{table}[t]
+\caption{Selective-referral outcomes, summed over three outer folds. Auto. accuracy applies only to requests not deferred for review.}
+\label{tab:review}
+\centering\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{rrrrr}
+\toprule
+Referred & Reviewed & Wrong appr. & Wrong deny & Auto. acc.\\
+\midrule
+0.00\% & 0 & 799 & 1,396 & 93.30\%\\
+5.08\% & 1,665 & 639 & 987 & 94.77\%\\
+10.25\% & 3,359 & 526 & 835 & 95.37\%\\
+20.28\% & 6,646 & 366 & 736 & 95.78\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/review_tradeoff.pdf}
+\caption{Incorrect automatic recommendations remaining after uncertain requests are deferred. Deferred requests are excluded from automatic-error and accuracy counts, not counted as correct.}
+\label{fig:review}
+\end{figure}
+
+\subsection{Generalization to unfamiliar identities}
+Table~\ref{tab:generalization} evaluates the fixed relational CatBoost under random and group-disjoint test splits. Denial recall is 34.37\% in random partitioning, 34.90\% for unseen resources, and 33.89\% for unseen role--resource pairs. It falls to \textbf{2.60\% for unseen managers}, with denial F1 of only 0.0491. The corresponding accuracy remains 94.21\%, illustrating that high accuracy can conceal nearly complete failure to detect the rare class. The groups in these experiments define different test distributions; the results do not isolate a causal effect of manager identity alone.
+
+\begin{table}[t]
+\caption{Generalization results (three-fold means). All values are fractions; group-disjoint tests hold out the named identity or pair.}
+\label{tab:generalization}
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrr}
+\toprule
+Test setting & Accuracy & Macro F1 & Denial recall\\
+\midrule
+Random split & .9523 & .7148 & .3437\\
+Unseen resource & .9477 & .7030 & .3490\\
+Unseen role--resource & .9511 & .7096 & .3389\\
+Unseen manager & .9421 & .5096 & \textbf{.0260}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/generalization.pdf}
+\caption{Macro F1 and denial recall in random and group-disjoint evaluations. The unseen-manager result exposes a failure hidden by overall accuracy.}
+\label{fig:generalization}
+\end{figure}
+
+The generalization tests further separate two sources of difficulty. Holding out a resource creates unfamiliar values of an already high-cardinality input, whereas holding out a role--resource pair can preserve the individual constituent identities but remove their co-occurrence. The comparable denial recall across random, resource-disjoint, and pair-disjoint tests suggests that this fixed model retains some ranking information in those scenarios. The manager-disjoint drop is qualitatively different. It points to an operational failure mode, although the group partition also changes the request population and thus cannot prove the model memorizes managers as its sole explanation.
+
+
+\subsection{Feature attribution}
+I compute global mean absolute SHAP values from 500 sampled test instances of the first outer-fold, macro-F1-tuned model. Figure~\ref{fig:shap} shows that the resource--department count has the greatest mean attribution magnitude (0.4727 approval log-odds), followed by manager ID (0.2724) and role title (0.2408). The ranking indicates the attributes on which this fitted model relies most strongly within the sampled fold. It neither proves a policy relationship nor explains why the unseen-manager partition fails: an ablation or controlled intervention would be necessary for that conclusion.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/shap_importance.pdf}
+\caption{Mean absolute SHAP values for the six most influential attributes in a 500-record sample from one tuned outer-fold model. Magnitudes are in approval log-odds units.}
+\label{fig:shap}
+\end{figure}
+
+\section{Discussion and Limitations}
+\subsection{Interpretation of the observed performance}
+The results identify a choice between detecting denied requests and avoiding unnecessary denial recommendations. A 0.7410 macro F1 after validation-based tuning is higher than the fixed relational model's 0.7148 under the same three-fold protocol. However, this does not mean the denial class reaches F1 above 0.74. The corresponding denial F1 is 0.5095; the macro score also includes the substantially easier approval class. Reporting the class-specific result is necessary because the dataset contains fewer than six percent denials.
+
+The full error counts explain the practical effect of changing operating points. Compared with the macro-F1-tuned configuration, the error-constrained configuration reduces incorrect approvals from 1,008 to 799 but increases incorrect denials from 704 to 1,396 over the outer folds. It therefore exchanges 209 fewer incorrect approvals for 692 more incorrect denials. The notebook does not establish the institution-specific cost of either mistake. An operator would need a stated objective and an independently verified authorization policy before selecting one threshold over another.
+
+The holdout study also exposes a limitation of model selection by macro F1 alone. The validation-selected CatBoost with frequency features achieves 0.7335 validation macro F1 but only 0.7058 on the test set. Its denial recall decreases from 0.3684 on validation to 0.3166 on test. These outcomes do not invalidate the held-out evaluation; they show why the validation result must not be reported as the final performance estimate. The experiment's numerical comparison reflects particular training partitions and fixed configurations, not a proof that CatBoost dominates every competitor after exhaustive tuning.
+
+\subsection{Review workload and decision scope}
+The referral experiment addresses a narrower question than full human-in-the-loop accuracy: how many historical label mismatches remain among requests receiving an automatic recommendation? At 20.28\% referral, 6,646 of the 32,769 outer-test requests are deferred. Incorrect approvals among the remaining requests decrease by 433, from 799 to 366. The improvement in automatic-only accuracy reflects the removal of some difficult requests from automation. It does not imply that those deferred requests were resolved correctly.
+
+Manual referral also incurs a workload that could be unacceptable for high-volume systems. The results report a realized test referral fraction rather than fixing an exact number of referrals, because the review margin is selected on validation scores. The notebook contains neither human reviewer decisions nor review latency, review costs, policy compliance, or feedback from administrators. For these reasons, a decrease in automatic error count cannot be converted into a measured organization-wide security benefit. An actual deployment would need explicit capacity limits and a policy-authoritative final decision mechanism.
+
+\subsection{Generalization and explanation limits}
+Generalization changes markedly with the identity held out. The same fixed model maintains denial recall near 34\% for unseen resources and unseen role--resource pairs, but detects only 2.60\% of denials for unseen managers. The latter result is a concrete warning against evaluating categorical models only with random partitions. It does not show that manager ID alone causes the degradation: group-disjoint sampling also changes which requests and organizational contexts appear in the test population. An intervention that removes or masks manager ID, together with matched training conditions, would be required to test that explanation.
+
+The SHAP analysis offers a complementary description of what the learned predictor uses. The largest mean absolute attribution belongs to a resource--department co-occurrence count, followed by manager ID and role title. These quantities measure contributions to one fitted model's approval log-odds on a sample of 500 records. They do not measure the legitimacy of a policy, the causal importance of a manager, or the probability of a security incident. The attribution therefore supplies a hypothesis for further model diagnostics, not a standalone authorization rationale.
+
+\subsection{Reproducibility and threats to validity}
+The reported experiment uses the public training labels supplied with the \dataset dataset. These labels represent historical administrative decisions, which may contain outdated policies or unobserved decision factors. A classifier can agree with those labels without satisfying the organization's current authorization rules. The dataset also lacks a timestamped deployment history, so none of the tested partitions estimates resilience to future policy drift.
+
+The archived results were obtained from executed Python analyses and are retained in the repository as reference tables. The accompanying Python implementation separates the initial holdout (\texttt{src/holdout.py}), three-fold model selection and referral analysis (\texttt{src/advanced.py}), group-disjoint evaluation (\texttt{src/generalization.py}), and SHAP analysis (\texttt{src/explain.py}). The entry point (\texttt{run.py}) provides a reproducible procedure with specified library versions, random seeds, dataset validation, and figure-generation scripts. The reported results have not been independently confirmed by a full retraining on a second platform.
+
+The two evaluation protocols differ in both training fraction and selection procedure. Their test counts cannot be pooled as repeated measurements of a single configuration, and differences cannot be attributed to one feature change. The three-fold standard deviation for macro F1 is 0.0167 for the fixed relational model and 0.0035 for the validation-optimized model; these describe observed fold variation on one dataset, not statistical guarantees across institutions. External evaluation and independently verified policy labels are necessary before drawing deployment conclusions.
+
+\section{Conclusion}
+This work studied historical employee access-decision prediction using conventional and boosted classifiers, feature representations, class weighting, and threshold selection. CatBoost was the strongest holdout model by macro F1, but default denial recall remained low. Weighting improved denial recall while creating more incorrect denials. Cross-validated tuning improved macro F1, and selective referral reduced the number of incorrect automatic recommendations by lowering automatic coverage. Generalization to unseen managers remained a major weakness. These findings motivate evaluation that reports both class errors and unfamiliar-input behavior. The resulting classifier is a decision-support prototype; final access permissions require independent policy enforcement.
+
+\section*{AI Use Disclosure}
+OpenAI ChatGPT was used for project ideation, Python debugging, language review, and assistance with manuscript text and scientific figures. All reported experimental results originate from the executed Jupyter notebook and were checked for consistency.
+
+\begin{thebibliography}{9}
+\bibitem{amazon2013} Amazon.com, ``Amazon.com - Employee Access Challenge,'' Kaggle, 2013. [Online]. Available: \url{https://www.kaggle.com/competitions/amazon-employee-access-challenge}
+\bibitem{he2009} H. He and E. A. Garcia, ``Learning from imbalanced data,'' \emph{IEEE Trans. Knowl. Data Eng.}, vol. 21, no. 9, pp. 1263--1284, 2009.
+\bibitem{breiman2001} L. Breiman, ``Random forests,'' \emph{Mach. Learn.}, vol. 45, pp. 5--32, 2001.
+\bibitem{chen2016} T. Chen and C. Guestrin, ``XGBoost: A scalable tree boosting system,'' in \emph{Proc. ACM SIGKDD}, 2016, pp. 785--794.
+\bibitem{prokhorenkova2018} L. Prokhorenkova, G. Gusev, A. Vorobev, A. V. Dorogush, and A. Gulin, ``CatBoost: Unbiased boosting with categorical features,'' in \emph{Adv. Neural Inf. Process. Syst.}, vol. 31, 2018.
+\bibitem{geifman2017} Y. Geifman and R. El-Yaniv, ``Selective classification for deep neural networks,'' in \emph{Adv. Neural Inf. Process. Syst.}, vol. 30, 2017.
+\bibitem{lundberg2017} S. M. Lundberg and S.-I. Lee, ``A unified approach to interpreting model predictions,'' in \emph{Adv. Neural Inf. Process. Syst.}, vol. 30, 2017.
+\end{thebibliography}
+\end{document}

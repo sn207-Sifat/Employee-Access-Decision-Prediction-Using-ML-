@@ -1,0 +1,5 @@
+Budget,Fold,N,Reviewed,Incorrect Approvals,Incorrect Denials,Correct Automatic,Review Rate,Automatic Accuracy,Approval Error Reduction
+0.0,6,32769,0,799,1396,30574,0.0,0.933,0.0
+0.05,6,32769,1665,639,987,29478,0.0508,0.9477,0.2003
+0.1,6,32769,3359,526,835,28049,0.1025,0.9537,0.3417
+0.2,6,32769,6646,366,736,25021,0.2028,0.9578,0.5419

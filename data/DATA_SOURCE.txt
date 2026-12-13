@@ -1,0 +1,9 @@
+Amazon.com Employee Access Challenge
+Official source: https://www.kaggle.com/competitions/amazon-employee-access-challenge/data
+
+Download only the labeled train.csv (32,769 rows; ACTION 0=denied, 1=approved).
+Use `python download_data.py --source kaggle` after Kaggle CLI authentication,
+or `python download_data.py --source catboost` for the CatBoost-hosted copy.
+Alternatively, manually save the official train.csv to this directory.
+
+Raw competition data and Kaggle credentials are NOT committed to this repository.
